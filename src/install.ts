@@ -16,15 +16,17 @@ export interface InstallOptions {
 
 let installed = false;
 
-function isHtmlModuleFailure(target: EventTarget | null): boolean {
+function moduleScriptUrl(target: EventTarget | null): string | undefined {
   if (typeof window.HTMLScriptElement === "undefined" || !(target instanceof window.HTMLScriptElement)) {
-    return false;
+    return;
   }
-  if (target.type.toLowerCase() !== "module" || !target.src) return false;
+  if (target.type.toLowerCase() === "module" && target.src) return target.src;
+}
 
+function isHtmlModuleFailure(scriptUrl: string): boolean {
   // A script element can emit a plain Event with no MIME diagnostic.
   // Don't infer HTML from a generic load failure or an older request.
-  const entries = window.performance?.getEntriesByName?.(target.src, "resource");
+  const entries = window.performance?.getEntriesByName?.(scriptUrl, "resource");
   const latest = entries?.[entries.length - 1];
   if (!latest || !("initiatorType" in latest) || latest.initiatorType !== "script") return false;
   if (!("contentType" in latest) || typeof latest.contentType !== "string") return false;
@@ -43,18 +45,17 @@ export function installModuleScriptHtml(options?: InstallOptions): () => void {
     storageKey,
   } = options ?? {};
   const prefix = normalizeStorageKey(storageKey);
-  const onceKey = `${prefix}:once`;
-  const deployKey = `${prefix}:deploy`;
 
-  clearOnceGuardForNewDeploy(onceKey, prefix);
+  clearOnceGuardForNewDeploy(`${prefix}:once`, prefix);
 
-  const recover = (error: unknown) =>
-    reloadOnce(error, reload, onBeforeReload, shouldReload, onceKey, deployKey);
+  const recover = (error: unknown, scriptUrl?: string) =>
+    reloadOnce(error, reload, onBeforeReload, shouldReload, prefix, scriptUrl);
   const target = window;
   const onError = (event: ErrorEvent) => {
     const error = event.error ?? event.message;
-    if (isModuleScriptHtml(error)) recover(error);
-    else if (isHtmlModuleFailure(event.target)) recover(event);
+    const scriptUrl = moduleScriptUrl(event.target);
+    if (isModuleScriptHtml(error)) recover(error, scriptUrl);
+    else if (scriptUrl && isHtmlModuleFailure(scriptUrl)) recover(event, scriptUrl);
   };
   const onUnhandledRejection = (event: PromiseRejectionEvent) => {
     if (isModuleScriptHtml(event.reason)) recover(event.reason);
@@ -131,9 +132,11 @@ function reloadOnce(
   reload: () => void,
   onBeforeReload: ((error: unknown) => void) | undefined,
   shouldReload: ((error: unknown) => boolean) | undefined,
-  onceKey: string,
-  deployKey: string,
+  prefix: string,
+  scriptUrl?: string,
 ): void {
+  const onceKey = `${prefix}:once`;
+  const deployKey = `${prefix}:deploy`;
   try {
     if (sessionStorage.getItem(onceKey)) return;
   } catch {
@@ -154,6 +157,13 @@ function reloadOnce(
     sessionStorage.setItem(onceKey, "1");
   } catch {
     return;
+  }
+  try {
+    const failedUrlKey = `${prefix}:failed-url`;
+    if (scriptUrl) sessionStorage.setItem(failedUrlKey, scriptUrl);
+    else sessionStorage.removeItem(failedUrlKey);
+  } catch {
+    // Optional URL metadata must not block a guarded reload.
   }
   try {
     onBeforeReload?.(error);

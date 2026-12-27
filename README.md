@@ -54,6 +54,7 @@ One reload only covers a tab one deploy behind.
 
 - sessionStorage key: `module-script-html:once` (set to `1` before the reload). Pass `{ storageKey: "my-app" }` to use `my-app:once` and `my-app:deploy` instead. Blank or whitespace-only values fall back to `module-script-html`.
 - Before reload, reads an optional `<meta name="deploy-id" content="...">` tag (falling back to `window.__MODULE_SCRIPT_HTML_DEPLOY_ID`) and stores `{"previous": string | null, "next": string | null}` in sessionStorage under `module-script-html:deploy` (or `${storageKey}:deploy` when a custom prefix is set)
+- Before reload, stores the failing module `<script>` element's absolute URL in `sessionStorage` under `module-script-html:failed-url` (or `${storageKey}:failed-url`). A recovery without a module script target clears the previous URL. If this optional record cannot be stored, the guarded reload still proceeds.
 - Listens for `error` and `unhandledrejection`
 - Recognizes the Chrome, Firefox and Safari diagnostics above for `text/html` and other rejected types such as `text/plain` and `application/octet-stream`.
 - A generic module failure or a MIME type alone does not trigger a reload. Wrapped errors with an `Error.cause` chain are also checked.
