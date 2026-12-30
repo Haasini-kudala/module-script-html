@@ -12,6 +12,11 @@ class FakeScript {
   src = "https://example.com/app.js";
 }
 
+class FakeLink {
+  rel = "modulepreload";
+  href = "https://example.com/app.js";
+}
+
 function createFakeWindow() {
   const listeners: Record<string, Listener[]> = {
     error: [],
@@ -42,6 +47,7 @@ function createFakeWindow() {
   const resources: { initiatorType: string; contentType?: string }[] = [];
   const fakeWindow = {
     HTMLScriptElement: FakeScript,
+    HTMLLinkElement: FakeLink,
     performance: {
       getEntriesByName(name: string, type: string) {
         return name === "https://example.com/app.js" && type === "resource" ? resources : [];
@@ -77,7 +83,7 @@ function createFakeWindow() {
       return listeners.unhandledrejection.length;
     },
     resources,
-    dispatchResourceError(target: FakeScript) {
+    dispatchResourceError(target: FakeScript | FakeLink) {
       for (const listener of listeners.error) {
         if (capturing.has(listener)) listener({ target });
       }
@@ -621,3 +627,116 @@ test("install does not throw when sessionStorage is restricted", async () => {
     globalThis.location = previousLocation;
   }
 });
+
+test("a modulepreload link error with an HTML response reloads only once", async () => {
+  await withFakeGlobals(async (env) => {
+    const { installModuleScriptHtml } = await import("../dist/install.js");
+    const errors: unknown[] = [];
+    const uninstall = installModuleScriptHtml({ onBeforeReload: (error) => errors.push(error) });
+    try {
+      const link = new FakeLink();
+      env.sessionStorage.setItem(FAILED_URL_KEY, "https://example.com/old-script.js");
+      env.resources.push({ initiatorType: "link", contentType: "TEXT/HTML; charset=utf-8" });
+      env.dispatchResourceError(link);
+      env.dispatchResourceError(link);
+      assert.deepEqual(errors, [{ target: link }]);
+      assert.equal(env.reloads, 1);
+      assert.equal(env.sessionStorage.getItem("module-script-html:once"), "1");
+      assert.equal(env.sessionStorage.getItem(FAILED_URL_KEY), null);
+
+      // The once guard also holds across a fresh install in the same session.
+      uninstall();
+      const reinstall = installModuleScriptHtml();
+      env.dispatchResourceError(link);
+      assert.equal(env.reloads, 1);
+      reinstall();
+    } finally {
+      uninstall();
+    }
+  });
+});
+
+test("modulepreload link errors respect an existing once guard", async () => {
+  await withFakeGlobals(async (env) => {
+    const { installModuleScriptHtml } = await import("../dist/install.js");
+    env.sessionStorage.setItem("module-script-html:once", "1");
+    const uninstall = installModuleScriptHtml();
+    try {
+      env.resources.push({ initiatorType: "link", contentType: "text/html" });
+      env.dispatchResourceError(new FakeLink());
+      assert.equal(env.reloads, 0);
+    } finally {
+      uninstall();
+    }
+  });
+});
+
+test("links that are not modulepreload do not trigger a reload", async () => {
+  await withFakeGlobals(async (env) => {
+    const { installModuleScriptHtml } = await import("../dist/install.js");
+    const uninstall = installModuleScriptHtml();
+    try {
+      env.resources.push({ initiatorType: "link", contentType: "text/html" });
+      for (const rel of ["stylesheet", "preload", "modulepreloadx", ""]) {
+        const link = new FakeLink();
+        link.rel = rel;
+        env.dispatchResourceError(link);
+      }
+      const empty = new FakeLink();
+      empty.href = "";
+      env.dispatchResourceError(empty);
+      const upper = new FakeLink();
+      upper.rel = "ModulePreload";
+      assert.equal(env.reloads, 0);
+      env.dispatchResourceError(upper);
+      assert.equal(env.reloads, 1);
+    } finally {
+      uninstall();
+    }
+  });
+});
+
+test("modulepreload link errors need HTML timing evidence for the same URL", async () => {
+  await withFakeGlobals(async (env) => {
+    const { installModuleScriptHtml } = await import("../dist/install.js");
+    const uninstall = installModuleScriptHtml();
+    try {
+      const link = new FakeLink();
+      env.dispatchResourceError(link);
+      env.resources.push({ initiatorType: "link" });
+      env.dispatchResourceError(link);
+      env.resources.push({ initiatorType: "other", contentType: "text/javascript" });
+      env.dispatchResourceError(link);
+      env.resources.push({ initiatorType: "script", contentType: "text/htmlx" });
+      env.dispatchResourceError(link);
+      const other = new FakeLink();
+      other.href = "https://example.com/another.js";
+      env.resources.push({ initiatorType: "other", contentType: "text/html" });
+      env.dispatchResourceError(other);
+      assert.equal(env.reloads, 0);
+
+      // A script target still needs script-initiated evidence, not a link entry.
+      env.resources.push({ initiatorType: "link", contentType: "text/html" });
+      env.dispatchResourceError(new FakeScript());
+      assert.equal(env.reloads, 0);
+    } finally {
+      uninstall();
+    }
+  });
+});
+
+for (const initiatorType of ["other", "script", "link"]) {
+  test(`a modulepreload link error reloads when the HTML timing entry has initiatorType ${initiatorType}`, async () => {
+    await withFakeGlobals(async (env) => {
+      const { installModuleScriptHtml } = await import("../dist/install.js");
+      const uninstall = installModuleScriptHtml();
+      try {
+        env.resources.push({ initiatorType, contentType: "text/html" });
+        env.dispatchResourceError(new FakeLink());
+        assert.equal(env.reloads, 1);
+      } finally {
+        uninstall();
+      }
+    });
+  });
+}
